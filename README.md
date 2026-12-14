@@ -2,9 +2,9 @@
 
 ## Overview
 
-A simple REST API built with FastAPI, SQLAlchemy and MySQL 8.0. The application supports creating, retrieving, updating and deleting users.
+A REST API built with FastAPI, SQLAlchemy and MySQL 8.0. The application supports user registration, login, and authenticated user management.
 
-User data is stored in MySQL instead of an in-memory Python dictionary, allowing data to persist after the API service restarts.
+Passwords are securely hashed using Argon2, and JWT authentication is used to identify the current user without requiring a user ID in the request URL.
 
 ## Technologies
 
@@ -15,6 +15,8 @@ User data is stored in MySQL instead of an in-memory Python dictionary, allowing
 - MySQL 8.0
 - Docker
 - Python-dotenv
+- PyJWT
+- Pwdlib / Argon2
 
 ## Installation and Setup
 
@@ -26,41 +28,49 @@ python -m pip install -r requirements.txt
 
 ### 2. Start the MySQL container
 
-Ensure Docker is running and start the existing MySQL container:
+Ensure Docker is running:
 
 ```bash
 docker start mysql80
 ```
 
-### 3. Initialise the database
+### 3. Initialise or migrate the database
 
-Copy the SQL script into the MySQL container:
+For a new database, use `init.sql`:
 
 ```bash
 docker cp init.sql mysql80:/tmp/init.sql
-```
-
-Log in to MySQL:
-
-```bash
 docker exec -it mysql80 mysql -u root -p
 ```
-
-Execute the SQL script:
 
 ```sql
 SOURCE /tmp/init.sql;
 ```
 
+For an existing database with the original user table, use `migration.sql` instead:
+
+```bash
+docker cp migration.sql mysql80:/tmp/migration.sql
+docker exec -it mysql80 mysql -u root -p
+```
+
+```sql
+SOURCE /tmp/migration.sql;
+```
+
+The migration adds a password hash column and a unique constraint on email addresses. It only needs to be executed once on the original table structure.
+
+Existing users without password hashes cannot log in.
+
 ### 4. Configure environment variables
 
-Create a local environment configuration file:
+If `.env` does not already exist, create it:
 
 ```bash
 cp .env.example .env
 ```
 
-Configure the following variables in `.env`:
+Configure the following variables:
 
 | Variable | Description | Example |
 |---|---|---|
@@ -69,8 +79,16 @@ Configure the following variables in `.env`:
 | DB_USER | Database username | root |
 | DB_PASSWORD | Database password | Your password |
 | DB_NAME | Database name | testdb |
+| JWT_SECRET_KEY | JWT signing key | Random secret |
+| JWT_EXPIRE_MINUTES | Token expiration time | 30 |
 
-The `.env` file is excluded from Git to protect database credentials.
+Generate a random signing key:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Save the generated key in `.env`. Database passwords and JWT signing keys must not be committed to Git.
 
 ### 5. Start the API
 
@@ -78,29 +96,78 @@ The `.env` file is excluded from Git to protect database credentials.
 fastapi dev main.py
 ```
 
-Swagger UI is available at:
+Swagger UI:
 
 http://127.0.0.1:8000/docs
 
 ## API Endpoints
 
-| Method | Endpoint | Description |
-|---|---|---|
-| POST | /users | Create a user |
-| GET | /users/{user_id} | Retrieve a user |
-| PUT | /users/{user_id} | Update a user |
-| DELETE | /users/{user_id} | Delete a user |
+| Method | Endpoint | Description | Authentication |
+|---|---|---|---|
+| POST | /register | Register a new user | No |
+| POST | /login | Log in and obtain a JWT | No |
+| GET | /users/me | Retrieve current user information | Yes |
+| PUT | /users/me | Update current user information | Yes |
+| DELETE | /users/me | Delete the current user account | Yes |
 
-## Data Persistence
+## Authentication
 
-User information is stored in the MySQL `user` table. Each user has an automatically generated ID, a name and an email address.
+### 1. Register
 
-Data persistence can be verified by creating a user, restarting the FastAPI service and retrieving the same user through the GET endpoint.
+Send a POST request to `/register`:
 
-The stored data can also be verified directly in MySQL:
+```json
+{
+  "name": "Test User",
+  "email": "test@example.com",
+  "password": "ExamplePassword123!"
+}
+```
+
+### 2. Login
+
+Send a POST request to `/login`:
+
+```json
+{
+  "email": "test@example.com",
+  "password": "ExamplePassword123!"
+}
+```
+
+Copy the returned `access_token`.
+
+### 3. Access protected endpoints
+
+Click **Authorize** in Swagger UI and enter the access token.
+
+Alternatively, include the token in the HTTP request header:
+
+```http
+Authorization: Bearer YOUR_ACCESS_TOKEN
+```
+
+The `/users/me` endpoints identify the current user through the validated JWT instead of a user ID provided by the client.
+
+## Security
+
+- Passwords are hashed using Argon2 and never stored as plaintext.
+- Email addresses must be unique.
+- Password hashes are excluded from API responses.
+- JWT signatures and expiration times are validated.
+- Missing, modified or expired tokens return HTTP 401.
+- Database credentials and signing keys are stored in `.env`.
+
+## Database Verification
+
+Stored password hashes can be verified directly in MySQL:
 
 ```sql
 USE testdb;
-SELECT * FROM `user`;
+
+SELECT id, name, email,
+       LEFT(password_hash, 35) AS hash_preview
+FROM `user`;
 ```
 
+User data is stored persistently in MySQL and remains available after the API service restarts.
