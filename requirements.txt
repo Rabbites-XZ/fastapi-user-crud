@@ -1,5 +1,8 @@
-fastapi[standard]
-sqlalchemy
-pymysql
-python-dotenv
-cryptography
+fastapi[standard]==0.165.1
+sqlalchemy==2.1.10
+pymysql==1.2.4
+python-dotenv==1.2.4
+cryptography==51.0.1
+PyJWT==2.15.1
+pwdlib[argon2]==0.4.2
+email-validator==2.4.0

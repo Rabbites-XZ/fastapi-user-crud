@@ -1,88 +1,131 @@
-from fastapi import FastAPI, HTTPException, Depends
-from pydantic import BaseModel
+
+from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from database import get_db
 from models import UserModel
 
-app = FastAPI(title="User CRUD API")
+from schemas import (
+    UserRegister,
+    UserLogin,
+    UserUpdate,
+    UserResponse,
+    TokenResponse
+)
+
+from auth import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user
+)
 
 
-# User data model
-class User(BaseModel):
-    name: str
-    email: str
+app = FastAPI(title="User Authentication API")
 
 
-# CREATE
-@app.post("/users", status_code=201)
-def create_user(user: User, db: Session = Depends(get_db)):
+# REGISTER
+@app.post(
+    "/register",
+    status_code=201,
+    response_model=UserResponse
+)
+def register(user: UserRegister, db: Session = Depends(get_db)):
 
     new_user = UserModel(
         name=user.name,
-        email=user.email
+        email=user.email,
+        password_hash=hash_password(user.password)
     )
 
     db.add(new_user)
-    db.commit()
+
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Email already registered"
+        )
+
     db.refresh(new_user)
 
     return new_user
 
 
-# READ
-@app.get("/users/{user_id}")
-def get_user(user_id: int, db: Session = Depends(get_db)):
+# LOGIN
+@app.post("/login", response_model=TokenResponse)
+def login(user: UserLogin, db: Session = Depends(get_db)):
 
-    user = db.get(UserModel, user_id)
+    existing_user = db.query(UserModel).filter(
+        UserModel.email == user.email
+    ).first()
 
-    if user is None:
+    if (
+        existing_user is None
+        or existing_user.password_hash is None
+        or not verify_password(
+            user.password,
+            existing_user.password_hash
+        )
+    ):
         raise HTTPException(
-            status_code=404,
-            detail="User not found"
+            status_code=401,
+            detail="Invalid email or password",
+            headers={"WWW-Authenticate": "Bearer"}
         )
 
-    return user
+    token = create_access_token(existing_user.id)
+
+    return {
+        "access_token": token,
+        "token_type": "bearer"
+    }
 
 
-# UPDATE
-@app.put("/users/{user_id}")
-def update_user(
-    user_id: int,
-    user: User,
+# READ CURRENT USER
+@app.get("/users/me", response_model=UserResponse)
+def get_me(
+    current_user: UserModel = Depends(get_current_user)
+):
+    return current_user
+
+
+# UPDATE CURRENT USER
+@app.put("/users/me", response_model=UserResponse)
+def update_me(
+    user: UserUpdate,
+    current_user: UserModel = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
 
-    existing_user = db.get(UserModel, user_id)
+    current_user.name = user.name
+    current_user.email = user.email
 
-    if existing_user is None:
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
         raise HTTPException(
-            status_code=404,
-            detail="User not found"
+            status_code=409,
+            detail="Email already registered"
         )
 
-    existing_user.name = user.name
-    existing_user.email = user.email
+    db.refresh(current_user)
 
-    db.commit()
-    db.refresh(existing_user)
-
-    return existing_user
+    return current_user
 
 
-# DELETE
-@app.delete("/users/{user_id}")
-def delete_user(user_id: int, db: Session = Depends(get_db)):
+# DELETE CURRENT USER
+@app.delete("/users/me")
+def delete_me(
+    current_user: UserModel = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
 
-    user = db.get(UserModel, user_id)
-
-    if user is None:
-        raise HTTPException(
-            status_code=404,
-            detail="User not found"
-        )
-
-    db.delete(user)
+    db.delete(current_user)
     db.commit()
 
     return {"message": "User deleted successfully"}
